@@ -1,0 +1,8 @@
+# Used when the web folder is deployed on its own (drag and drop).
+/*
+  Permissions-Policy: microphone=(self), screen-wake-lock=(self)
+  X-Content-Type-Options: nosniff
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Content-Type: application/manifest+json
