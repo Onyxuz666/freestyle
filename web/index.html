@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f120e">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Freestyle">
+  <meta name="description" content="A notepad for the music in your head. Hold to record, release to loop, layer in sync.">
+  <title>Freestyle</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app" aria-hidden="true">
+    <header class="top">
+      <button id="ideasBtn" class="iconbtn" aria-label="Ideas library">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      </button>
+      <button id="titleBtn" class="title" aria-label="Session settings">
+        <span id="title" class="title-name">New idea</span>
+        <span id="meta" class="title-meta">Free loop</span>
+      </button>
+      <button id="notesBtn" class="iconbtn" aria-label="Notes and lyrics">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19h4L19.5 8.5a2.1 2.1 0 0 0-3-3L6 16v3zM14.5 7.5l2 2"/></svg>
+        <span id="notesDot" class="dot" hidden></span>
+      </button>
+    </header>
+
+    <section class="field" aria-label="Loop pulse">
+      <canvas id="field"></canvas>
+      <p id="fieldHint" class="field-hint"></p>
+    </section>
+
+    <section id="pads" class="pads" aria-label="Tracks"></section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <nav class="bar" aria-label="Controls">
+      <button id="playBtn" class="barbtn play" aria-label="Play">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5.5v13l11-6.5z"/><path class="i-stop" d="M7 7h10v10H7z"/></svg>
+        <span>Play</span>
+      </button>
+      <button id="clickBtn" class="barbtn" aria-pressed="false" aria-label="Metronome">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l4 18H5zM12 15l5-9"/></svg>
+        <span>Click</span>
+      </button>
+      <button id="undoBtn" class="barbtn" aria-label="Undo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3"/></svg>
+        <span>Undo</span>
+      </button>
+      <button id="clearBtn" class="barbtn" aria-pressed="false" aria-label="Clear a track">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>
+        <span>Clear</span>
+      </button>
+      <button id="shareBtn" class="barbtn" aria-label="Share as audio">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v7h14v-7"/></svg>
+        <span>Share</span>
+      </button>
+      <button id="settingsBtn" class="barbtn" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        <span>Setup</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Start / permission / sync check -->
+  <div id="start" class="overlay">
+    <div class="start-card">
+      <h1 class="wordmark">freestyle<span>●</span></h1>
+      <p class="tagline">A notepad for the music in your head.</p>
+      <div id="startStep">
+        <button id="startBtn" class="primary">Start</button>
+        <p class="fine">Uses your microphone. Nothing leaves your phone.</p>
+      </div>
+      <div id="syncStep" hidden>
+        <h2>Quick sync check</h2>
+        <p>Your phone takes a moment to hear itself. Measuring that delay once keeps every layer on the beat.</p>
+        <p class="fine">Unplug headphones, turn the volume up, and stay quiet for about 4 seconds.</p>
+        <button id="syncBtn" class="primary">Run sync check</button>
+        <button id="skipSyncBtn" class="ghost">Skip for now</button>
+        <p id="syncResult" class="result" role="status"></p>
+      </div>
+      <div id="resumeStep" hidden>
+        <p>Audio paused.</p>
+        <button id="resumeBtn" class="primary">Tap to resume</button>
+      </div>
+      <p id="startError" class="error" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <dialog id="settings" class="sheet" aria-labelledby="settingsTitle">
+    <div class="sheet-head"><h2 id="settingsTitle">Setup</h2><button class="close" data-close aria-label="Close">Done</button></div>
+    <div class="sheet-body">
+      <section class="group">
+        <h3>Loop</h3>
+        <div class="seg" id="loopSeg" role="radiogroup" aria-label="Loop length">
+          <button data-v="free" role="radio">Free</button>
+          <button data-v="1" role="radio">1 bar</button>
+          <button data-v="2" role="radio">2</button>
+          <button data-v="4" role="radio">4</button>
+          <button data-v="8" role="radio">8</button>
+        </div>
+        <p id="loopNote" class="note"></p>
+        <div class="row" id="tempoRow">
+          <span class="label">Tempo</span>
+          <div class="stepper">
+            <button id="tempoDown" aria-label="Slower">−</button>
+            <output id="tempoOut">96</output>
+            <button id="tempoUp" aria-label="Faster">+</button>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">Time</span>
+          <div class="seg small" id="meterSeg" role="radiogroup" aria-label="Time signature">
+            <button data-v="4" role="radio">4/4</button>
+            <button data-v="3" role="radio">3/4</button>
+          </div>
+        </div>
+        <p id="lockNote" class="note" hidden>Timing is locked while this idea has recordings. Start a new idea to change it.</p>
+      </section>
+      <section class="group">
+        <h3>Click</h3>
+        <label class="row"><span class="label">Count-in before recording</span><input type="checkbox" id="countIn" class="switch"></label>
+        <label class="row"><span class="label">Click volume</span><input type="range" id="clickVol" min="0" max="1" step="0.05"></label>
+      </section>
+      <section class="group">
+        <h3>Microphone</h3>
+        <label class="row"><span class="label">Input boost</span><input type="range" id="boost" min="1" max="6" step="0.25"></label>
+      </section>
+      <section class="group">
+        <h3>Sync</h3>
+        <p class="row"><span class="label">Delay correction</span><output id="latOut">—</output></p>
+        <input type="range" id="latRange" min="0" max="400" step="1" aria-label="Delay correction in milliseconds">
+        <p class="note">Run the check on the phone speaker. If layers still feel late, nudge right; early, nudge left. Re-run after switching to wired headphones.</p>
+        <button id="syncAgainBtn" class="secondary">Run sync check</button>
+        <p id="syncAgainResult" class="result" role="status"></p>
+      </section>
+      <section class="group">
+        <p id="installNote" class="note"></p>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Ideas library -->
+  <dialog id="ideas" class="sheet" aria-labelledby="ideasTitle">
+    <div class="sheet-head"><h2 id="ideasTitle">Ideas</h2><button class="close" data-close aria-label="Close">Done</button></div>
+    <div class="sheet-body">
+      <button id="newIdeaBtn" class="primary">+ New idea</button>
+      <ul id="ideaList" class="idea-list"></ul>
+      <p id="ideasEmpty" class="note">Ideas save themselves as you record.</p>
+    </div>
+  </dialog>
+
+  <!-- Notes -->
+  <dialog id="notes" class="sheet tall" aria-labelledby="notesTitle">
+    <div class="sheet-head"><h2 id="notesTitle">Notes</h2><button class="close" data-close aria-label="Close">Done</button></div>
+    <div class="sheet-body">
+      <label class="field-label" for="ideaTitle">Title</label>
+      <input id="ideaTitle" class="text" type="text" maxlength="80" autocomplete="off">
+      <label class="field-label" for="ideaNotes">Lyrics &amp; notes</label>
+      <textarea id="ideaNotes" class="text area" placeholder="Words, chords, what the chorus should feel like…"></textarea>
+    </div>
+  </dialog>
+
+  <!-- Confirm -->
+  <dialog id="confirm" class="sheet small" aria-labelledby="confirmText">
+    <div class="sheet-body">
+      <p id="confirmText"></p>
+      <div class="actions"><button id="confirmNo" class="secondary">Cancel</button><button id="confirmYes" class="danger">Delete</button></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

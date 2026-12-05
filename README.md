@@ -48,7 +48,14 @@ This is a direction, not an implementation claim. The first technical milestone 
 
 ## Product status
 
-Freestyle is in concept and early product-definition work. The documents in this repo are living guides for collaborators; they distinguish the essential first playable experience from ideas that need validation.
+The first playable version is a **web app** in [`web/`](web/README.md), hosted on Netlify and installable on iPhone from Safari (Add to Home Screen). It's set up as a musician's notepad:
+
+- **Free loops.** The first take sets the loop length, and both ends snap to your hits.
+- **Sample-accurate layering,** with a one-time speaker-to-mic sync check.
+- **An ideas library** that saves itself, with notes and lyrics for each idea.
+- **WAV sharing.**
+
+The native React Native/Swift direction below is still an option for later. The web build is where the timing and interaction get proven first.
 
 ## Contributing to the conversation
 

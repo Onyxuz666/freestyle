@@ -1,0 +1,16 @@
+{
+  "name": "Freestyle",
+  "short_name": "Freestyle",
+  "description": "A notepad for the music in your head. Hold to record, let go to loop, layer in sync.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f120e",
+  "theme_color": "#0f120e",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
