@@ -1,7 +1,8 @@
 // Network-first service worker: always fresh when online, still opens offline.
-const CACHE = 'freestyle-v1';
+const CACHE = 'freestyle-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'engine.js', 'store.js', 'wav.js', 'capture-worklet.js',
+  'dsp-core.js', 'dsp-worker.js', 'fx.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

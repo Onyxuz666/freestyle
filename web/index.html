@@ -34,6 +34,7 @@
 
     <section class="field" aria-label="Loop pulse">
       <canvas id="field"></canvas>
+      <button id="syncChip" class="sync-chip" hidden>Timing not synced · Fix</button>
       <p id="fieldHint" class="field-hint"></p>
     </section>
 
@@ -79,12 +80,13 @@
         <p class="fine">Uses your microphone. Nothing leaves your phone.</p>
       </div>
       <div id="syncStep" hidden>
-        <h2>Quick sync check</h2>
-        <p>Your phone takes a moment to hear itself. Measuring that delay once keeps every layer on the beat.</p>
-        <p class="fine">Unplug headphones, turn the volume up, and stay quiet for about 4 seconds.</p>
-        <button id="syncBtn" class="primary">Run sync check</button>
+        <h2>Headphones on, then sync</h2>
+        <p>Headphones keep the click and your loops out of the mic. Wired ones are best. Bluetooth works too, but it adds delay, which this check measures.</p>
+        <p class="fine">Tap Start. You’ll hear 4 clicks, then clap (or say “ta”) on each of the next 8.</p>
+        <button id="syncBtn" class="primary">Start clap check</button>
+        <p id="syncResult" class="result big" role="status"></p>
+        <button id="speakerSyncBtn" class="ghost">No headphones? Use the speaker check</button>
         <button id="skipSyncBtn" class="ghost">Skip for now</button>
-        <p id="syncResult" class="result" role="status"></p>
       </div>
       <div id="resumeStep" hidden>
         <p>Audio paused.</p>
@@ -138,12 +140,51 @@
         <h3>Sync</h3>
         <p class="row"><span class="label">Delay correction</span><output id="latOut">—</output></p>
         <input type="range" id="latRange" min="0" max="400" step="1" aria-label="Delay correction in milliseconds">
-        <p class="note">Run the check on the phone speaker. If layers still feel late, nudge right; early, nudge left. Re-run after switching to wired headphones.</p>
-        <button id="syncAgainBtn" class="secondary">Run sync check</button>
+        <p class="note">The clap check works with headphones: after 4 clicks, clap on the next 8. Run it again whenever you switch headphones. If layers still feel late, nudge right; early, nudge left.</p>
+        <button id="syncAgainBtn" class="secondary">Clap check (headphones)</button>
+        <button id="speakerAgainBtn" class="ghost">Speaker check (no headphones)</button>
         <p id="syncAgainResult" class="result" role="status"></p>
+        <label class="row"><span class="label">Lock new layers to the groove</span><input type="checkbox" id="autoAlign" class="switch"></label>
+        <p class="note">Each new layer is shifted (up to 90 ms) so its hits line up with what’s already playing.</p>
       </section>
       <section class="group">
         <p id="installNote" class="note"></p>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Track sound & effects -->
+  <dialog id="track" class="sheet" aria-labelledby="trackTitle">
+    <div class="sheet-head"><h2 id="trackTitle">Track</h2><button class="close" data-close aria-label="Close">Done</button></div>
+    <div class="sheet-body">
+      <section class="group">
+        <h3>Sound</h3>
+        <div id="soundChips" class="chips" role="radiogroup" aria-label="Sound"></div>
+        <p id="soundNote" class="note"></p>
+        <p id="soundInfo" class="note strong" role="status"></p>
+      </section>
+      <section class="group">
+        <label class="row" id="blendRow"><span class="label">Voice ↔ Instrument</span><input type="range" id="fxBlend" min="0" max="1" step="0.05"></label>
+        <label class="row"><span class="label">Space</span><input type="range" id="fxSpace" min="0" max="1" step="0.05"></label>
+        <label class="row"><span class="label">Echo</span><input type="range" id="fxEcho" min="0" max="1" step="0.05"></label>
+        <label class="row"><span class="label">Tone</span><input type="range" id="fxTone" min="0" max="1" step="0.05"></label>
+        <label class="row"><span class="label">Volume</span><input type="range" id="fxVol" min="0" max="1.6" step="0.05"></label>
+        <label class="row" id="snapRow"><span class="label">Snap to notes</span><input type="checkbox" id="fxSnap" class="switch"></label>
+      </section>
+      <section class="group">
+        <h3>Timing</h3>
+        <div class="row">
+          <span class="label">Nudge</span>
+          <div class="stepper">
+            <button id="nudgeEarlier" aria-label="Earlier">−</button>
+            <output id="nudgeOut">0 ms</output>
+            <button id="nudgeLater" aria-label="Later">+</button>
+          </div>
+        </div>
+        <p id="alignNote" class="note"></p>
+      </section>
+      <section class="group">
+        <button id="trackClear" class="secondary">Clear this track</button>
       </section>
     </div>
   </dialog>

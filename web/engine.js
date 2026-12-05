@@ -9,10 +9,13 @@
 // the singer actually heard. Layer alignment therefore depends on arithmetic and one
 // calibrated number, not on when JavaScript happened to run.
 
+import { renderTrack } from './fx.js';
+import { defaultFx, soundDefaults, bestLagMs, SOUNDS } from './dsp-core.js';
+
 export const ROLES = ['Drums', 'Bass', 'Chords', 'Melody', 'Vocal', 'Perc', 'Texture', 'FX'];
 export const COLORS = ['#c7f878', '#ffb86b', '#a9a1ff', '#ff91ad', '#7fdcff', '#f5e17a', '#8ef0c4', '#ff9b7a'];
 
-const PRE_ROLL = 0.06;   // seconds kept before the press, so the first transient is never clipped
+const PRE_ROLL = 0.12;   // seconds kept before the press, so a note that starts before the finger isn't clipped
 const POST_ROLL = 0.08;  // seconds kept after release, so word endings and decays survive
 const FADE = 0.004;      // de-click fade at take edges
 const RING_SECONDS = 44; // longest loop is 8 bars of 4/4 at 60 BPM = 32 s
@@ -38,8 +41,12 @@ export class Engine extends EventTarget {
     this.countIn = true;
     this.clickLevel = 0.55;
     this.inputBoost = 1.5;
+    this.autoAlign = true;     // pull each new layer onto the groove that's already there
+    this.renderQueue = Promise.resolve();
+    this.clickNodes = [];
     this.tracks = ROLES.map((role, i) => ({
       id: i, role, color: COLORS[i], data: null, env: null, muted: false, volume: 1, src: null, gain: null,
+      fx: defaultFx(i), nudge: 0, play: null, rendering: false, info: null, token: 0, timer: 0, aligned: 0,
     }));
     this.playing = false;
     this.originFrame = 0;
@@ -253,6 +260,8 @@ export class Engine extends EventTarget {
   stop() {
     if (!this.playing) return;
     clearInterval(this.timer);
+    for (const n of this.clickNodes) { try { n.stop(); } catch { /* ignore */ } }
+    this.clickNodes = [];
     for (const tr of this.tracks) { if (tr.src) { try { tr.src.stop(); } catch { /* already stopped */ } tr.src = null; } }
     this.playing = false;
     if (this.take && !this.take.released) this.take = null;
@@ -261,7 +270,9 @@ export class Engine extends EventTarget {
 
   tick() {
     const now = this.ctx.currentTime;
-    const horizon = now + 0.15;
+    // Generous look-ahead so a busy main thread (e.g. a track rendering) never drops a click.
+    const horizon = now + 0.45;
+    this.clickNodes = this.clickNodes.filter((n) => n.endAt > now);
     for (let t = this.beatTime(this.nextBeat); t < horizon; t = this.beatTime(this.nextBeat)) {
       const g = this.nextBeat++;
       if (t < now) continue;
@@ -271,6 +282,8 @@ export class Engine extends EventTarget {
       s.buffer = mod(g, this.beatsPerBar) === 0 ? this.clickHi : this.clickLo;
       s.connect(this.clickBus);
       s.start(t);
+      s.endAt = t + s.buffer.duration;
+      this.clickNodes.push(s);
     }
   }
 
@@ -279,7 +292,8 @@ export class Engine extends EventTarget {
     const c = this.ctx;
     const L = this.loopFrames;
     const buf = c.createBuffer(1, L, this.sr);
-    buf.copyToChannel(tr.data, 0);
+    const data = tr.play && tr.play.length === L ? tr.play : tr.data;
+    buf.copyToChannel(data, 0);
     const src = c.createBufferSource();
     src.buffer = buf;
     src.loop = true;
@@ -340,7 +354,7 @@ export class Engine extends EventTarget {
 
     const tr = this.tracks[tk.track];
     const prev = tr.data;
-    const out = prev ? prev.slice() : new Float32Array(L);
+    let take = new Float32Array(L);
     const fade = Math.max(1, Math.round(FADE * sr));
     const g = this.inputBoost;
     const N = this.ringSize;
@@ -349,13 +363,25 @@ export class Engine extends EventTarget {
       let w = g;
       if (k < fade) w *= k / fade;
       else if (k > n - fade) w *= (n - k) / fade;
-      out[mod(offset + k, L)] += this.ring[mod(capStart + k, N)] * w;
+      take[mod(offset + k, L)] += this.ring[mod(capStart + k, N)] * w;
     }
+    // Beat-match: nudge the whole layer onto the groove that's already playing.
+    let alignedMs = 0;
+    if (this.autoAlign) {
+      const ref = this.grooveReference(tk.track, prev);
+      if (ref) {
+        const r = bestLagMs(take, ref, sr, 90);
+        if (r.lagMs) { take = shiftArr(take, Math.round((r.lagMs * sr) / 1000)); alignedMs = r.lagMs; }
+      }
+    }
+    const out = prev ? prev.slice() : take;
+    if (prev) for (let i = 0; i < L; i++) out[i] += take[i];
     this.pushUndo({ track: tk.track, data: prev, muted: tr.muted });
+    tr.aligned = alignedMs;
     this.setTrackData(tr, out);
     this.take = null;
     this.emit('change', { edited: true });
-    return { ok: true, trimmed, overdub: !!prev };
+    return { ok: true, trimmed, overdub: !!prev, alignedMs };
   }
 
   // First take in Free mode: the take's length becomes the loop. Both ends are
@@ -386,6 +412,8 @@ export class Engine extends EventTarget {
     this.applyGain(tr);
     this.pushUndo({ track: tk.track, data: null, muted: false });
     tr.data = this.cutLoop(startFrame + latFrames, L);
+    tr.play = null;
+    tr.aligned = 0;
     tr.env = envelope(tr.data, 240);
     this.originFrame = Math.ceil((c.currentTime + 0.035) * sr);
     this.playing = true;
@@ -421,9 +449,11 @@ export class Engine extends EventTarget {
     await this.waitForFrame(startFrame + latFrames + L, 1500);
     if (tr.data == null) return { ok: true, free: true, snapped, seconds: L / sr };
     tr.data = this.cutLoop(startFrame + latFrames, L);
+    tr.play = null;
     tr.env = envelope(tr.data, 240);
     this.undoStack = [{ track: tk.track, data: null, muted: false }];
     if (this.playing) this.startTrack(tr);
+    this.queueRender(tr);
     this.emit('change', { edited: true, snapped });
     return { ok: true, free: true, snapped, seconds: L / sr };
   }
@@ -446,13 +476,19 @@ export class Engine extends EventTarget {
 
   // Strongest sharp rise in level within an audible-time window, or null.
   findOnset(t0, t1) {
+    const lat = Math.round(this.latency * this.sr);
+    const f = this.onsetInFrames(Math.round(t0 * this.sr) + lat, Math.round(t1 * this.sr) + lat);
+    return f == null ? null : (f - lat) / this.sr;
+  }
+
+  // Strongest sharp rise in the captured audio between two capture frames.
+  onsetInFrames(from, to) {
     const sr = this.sr;
     const N = this.ringSize;
     const hop = Math.max(1, Math.round(0.002 * sr));
     const hist = 6;
-    const lat = Math.round(this.latency * sr);
-    const f0 = Math.round(t0 * sr) + lat - hist * hop;
-    const f1 = Math.min(Math.round(t1 * sr) + lat, this.ringEnd);
+    const f0 = from - hist * hop;
+    const f1 = Math.min(to, this.ringEnd);
     if (f1 - f0 < hop * (hist + 4) || this.ringEnd - f0 > N) return null;
     const m = Math.floor((f1 - f0) / hop);
     const env = new Float32Array(m);
@@ -478,7 +514,49 @@ export class Engine extends EventTarget {
     let f = f0 + (bestJ - 1) * hop;
     const stop = f0 + (bestJ + 1) * hop;
     while (f < stop && Math.abs(this.ring[mod(f, N)]) < thr) f++;
-    return (f - lat) / sr;
+    return f;
+  }
+
+  // Clap-along sync: works with headphones (the speaker check can't hear through
+  // them). Four count-in clicks, then the player claps or says "ta" on eight more.
+  // The median gap between each click and the clap the mic hears is exactly the
+  // shift a recorded layer needs on this setup, including Bluetooth delay.
+  async calibrateClap() {
+    if (!this.ready) throw new Error('Audio is not running yet.');
+    if (this.take) throw new Error('Finish the recording first.');
+    if (this.playing) this.stop();
+    const c = this.ctx;
+    const sr = this.sr;
+    const gap = 0.6;
+    const lead = 4;
+    const claps = 8;
+    const t0 = c.currentTime + 0.4;
+    for (let i = 0; i < lead + claps; i++) {
+      const s = c.createBufferSource();
+      s.buffer = i < lead ? this.clickLo : this.clickHi;
+      const g = c.createGain();
+      g.gain.value = 0.9;
+      s.connect(g).connect(this.probeBus);
+      s.start(t0 + i * gap);
+    }
+    this.emit('calibrating', { t0, gap, lead, claps });
+    const end = t0 + (lead + claps - 1) * gap + 0.55;
+    await this.waitForFrame(Math.round(end * sr) + 10, Math.ceil((end - c.currentTime) * 1000) + 3000);
+    const delays = [];
+    for (let i = lead; i < lead + claps; i++) {
+      const T = t0 + i * gap;
+      const f = this.onsetInFrames(Math.round((T - 0.12) * sr), Math.round((T + 0.5) * sr));
+      if (f != null) delays.push(f / sr - T);
+    }
+    if (delays.length < 5) throw new Error("Didn't hear enough claps. Clap (or say “ta”) close to the phone on each of the last 8 clicks.");
+    delays.sort((a, b) => a - b);
+    const q1 = delays[Math.floor(delays.length * 0.25)];
+    const q3 = delays[Math.floor(delays.length * 0.75)];
+    const median = delays[Math.floor(delays.length / 2)];
+    if (q3 - q1 > 0.07) throw new Error('The claps were too spread out to measure. Try again, clapping right on each click.');
+    if (median < -0.05 || median > 0.6) throw new Error('That result looks off. Try again in a quieter spot.');
+    this.setLatency(Math.max(0, median), 'clap');
+    return { ms: Math.round(Math.max(0, median) * 1000), heard: delays.length, of: claps, spreadMs: Math.round((q3 - q1) * 1000) };
   }
 
   // Free loops: infer a beat grid so an optional click plays in the player's time.
@@ -495,12 +573,92 @@ export class Engine extends EventTarget {
     this.bpm = best.bpm;
   }
 
+  // New audio for a track. The processed sound is rendered in the background; the
+  // track's previous sound keeps playing until the new one is ready, then swaps in
+  // on an exact sample. A brand-new track enters already processed.
   setTrackData(tr, data) {
     tr.data = data;
-    tr.env = data ? envelope(data, 240) : null;
     if (!data) {
+      tr.token++;
+      tr.play = null;
+      tr.env = null;
+      tr.rendering = false;
+      tr.info = null;
       if (tr.src) { try { tr.src.stop(); } catch { /* ignore */ } tr.src = null; }
-    } else if (this.playing) this.startTrack(tr);
+      return;
+    }
+    if (tr.play && tr.play.length !== data.length) tr.play = null;
+    if (!tr.play) tr.env = envelope(data, 240);
+    this.queueRender(tr, 0);
+  }
+
+  queueRender(tr, delay = 0) {
+    clearTimeout(tr.timer);
+    const token = ++tr.token;
+    tr.rendering = true;
+    tr.timer = setTimeout(() => {
+      this.renderQueue = this.renderQueue.then(() => this.renderNow(tr, token)).catch((err) => console.error(err));
+    }, delay);
+  }
+
+  async renderNow(tr, token) {
+    if (token !== tr.token || !tr.data) return;
+    const data = tr.data;
+    let result = null;
+    try {
+      result = await renderTrack(data, { sr: this.sr, beatDur: this.beatDur, fx: tr.fx, nudge: tr.nudge });
+    } catch (err) {
+      console.error('render failed', err);
+    }
+    if (token !== tr.token || tr.data !== data) return;
+    tr.play = result ? result.out : data;
+    tr.info = result ? result.info : { error: true };
+    tr.env = envelope(tr.play, 240);
+    tr.rendering = false;
+    if (this.playing) this.startTrack(tr);
+    this.emit('change');
+  }
+
+  setTrackFx(i, patch) {
+    const tr = this.tracks[i];
+    if (patch.sound && patch.sound !== tr.fx.sound) tr.fx = { ...soundDefaults(patch.sound), snap: tr.fx.snap };
+    tr.fx = { ...tr.fx, ...patch };
+    if (tr.data) this.queueRender(tr, patch.sound ? 0 : 220);
+    this.emit('change', { edited: true });
+  }
+
+  setTrackNudge(i, ms) {
+    const tr = this.tracks[i];
+    tr.nudge = clamp(Math.round(ms), -150, 150);
+    if (tr.data) this.queueRender(tr, 120);
+    this.emit('change', { edited: true });
+  }
+
+  setTrackVolume(i, v) {
+    const tr = this.tracks[i];
+    tr.volume = clamp(v, 0, 1.6);
+    this.applyGain(tr);
+    this.emit('change', { edited: true });
+  }
+
+  // What the new layer was played against: every other track, plus the click grid
+  // in fixed-tempo mode. Returns null when there's nothing to lock to.
+  grooveReference(index, prevOfThisTrack) {
+    const L = this.loopFrames;
+    const ref = new Float32Array(L);
+    let any = false;
+    const addSig = (d) => { if (d && d.length === L) { for (let i = 0; i < L; i++) ref[i] += d[i]; any = true; } };
+    this.tracks.forEach((t, j) => { if (j !== index) addSig(t.data); });
+    addSig(prevOfThisTrack);
+    if (!this.free && this.metronome) {
+      for (let b = 0; b < this.beatsPerLoop; b++) {
+        const at = Math.round((b * L) / this.beatsPerLoop);
+        const s = (b % this.beatsPerBar === 0 ? this.clickHi : this.clickLo).getChannelData(0);
+        for (let k = 0; k < s.length; k++) ref[(at + k) % L] += s[k] * 0.5;
+      }
+      any = true;
+    }
+    return any ? ref : null;
   }
 
   // ---------- editing ----------
@@ -625,7 +783,7 @@ export class Engine extends EventTarget {
       v: 1, sr: this.sr, bpm: this.bpm, bars: this.bars, beatsPerBar: this.beatsPerBar,
       free: this.free, frames: this.fixedFrames,
       metronome: this.metronome, countIn: this.countIn, clickLevel: this.clickLevel,
-      tracks: this.tracks.map((t) => ({ data: t.data, muted: t.muted, volume: t.volume })),
+      tracks: this.tracks.map((t) => ({ data: t.data, muted: t.muted, volume: t.volume, fx: t.fx, nudge: t.nudge })),
     };
   }
 
@@ -646,6 +804,10 @@ export class Engine extends EventTarget {
       const src = s?.tracks?.[i];
       tr.muted = !!src?.muted;
       tr.volume = src?.volume ?? 1;
+      tr.fx = src?.fx && SOUNDS[src.fx.sound] ? { ...soundDefaults(src.fx.sound), ...src.fx } : defaultFx(i);
+      tr.nudge = src?.nudge ?? 0;
+      tr.aligned = 0;
+      tr.play = null;
       this.applyGain(tr);
       let data = src?.data || null;
       if (data && data.length !== L) data = resample(data, L);
@@ -660,9 +822,10 @@ export class Engine extends EventTarget {
     const out = new Float32Array(L * loops);
     for (const tr of this.tracks) {
       if (!tr.data || tr.muted) continue;
+      const src = tr.play && tr.play.length === L ? tr.play : tr.data;
       for (let k = 0; k < loops; k++) {
         const base = k * L;
-        for (let i = 0; i < L; i++) out[base + i] += tr.data[i] * tr.volume;
+        for (let i = 0; i < L; i++) out[base + i] += src[i] * tr.volume;
       }
     }
     let peak = 0;
@@ -672,6 +835,13 @@ export class Engine extends EventTarget {
     for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;
     return { samples: out, sampleRate: this.sr, loops };
   }
+}
+
+function shiftArr(x, s) {
+  const n = x.length;
+  const y = new Float32Array(n);
+  for (let i = 0; i < n; i++) y[mod(i + s, n)] = x[i];
+  return y;
 }
 
 export function envelope(data, bins) {

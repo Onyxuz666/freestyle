@@ -1,4 +1,5 @@
 import { Engine, ROLES, COLORS } from './engine.js';
+import { SOUNDS, SOUND_ORDER, INSTRUMENTS } from './dsp-core.js';
 import * as store from './store.js';
 import { encodeWav } from './wav.js';
 
@@ -26,6 +27,9 @@ const ui = {
   saveTimer: 0,
   dirty: true,
   lastCount: -1,
+  trackIndex: -1,
+  cal: null,
+  calEl: null,
   dpr: Math.max(1, Math.min(3, window.devicePixelRatio || 1)),
 };
 
@@ -62,11 +66,19 @@ function sizeCanvas(c) {
 // ---------------------------------------------------------------- pads
 const padsEl = $('#pads');
 const pads = ROLES.map((role, i) => {
+  const slot = document.createElement('div');
+  slot.className = 'slot';
+  slot.style.setProperty('--c', COLORS[i]);
   const el = document.createElement('button');
   el.className = 'pad';
-  el.style.setProperty('--c', COLORS[i]);
   el.innerHTML = `<canvas aria-hidden="true"></canvas><span class="pad-text"><span class="pad-name"><b>0${i + 1}</b>${role}</span><span class="pad-state">Hold to record</span></span>`;
-  padsEl.append(el);
+  const edit = document.createElement('button');
+  edit.className = 'pad-edit';
+  edit.setAttribute('aria-label', `${role}: sound and effects`);
+  edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+  edit.addEventListener('click', () => openTrack(i));
+  slot.append(el, edit);
+  padsEl.append(slot);
   const canvas = el.querySelector('canvas');
   el.addEventListener('pointerdown', (e) => onPadDown(e, i));
   el.addEventListener('pointerup', onPadUp);
@@ -140,7 +152,8 @@ function onTakeResult(r) {
   if (r.ok && r.free) {
     const s = r.seconds.toFixed(1);
     toast(`Loop set · ${s} s${r.snapped === 'both' ? ', locked to your hits' : ''}. Hold another pad to layer, tap a pad to mute it.`, 4200);
-  } else if (r.ok && r.trimmed) toast(`Kept one full loop (${engine.bars} bar${engine.bars > 1 ? 's' : ''})`);
+  } else if (r.ok && r.alignedMs && Math.abs(r.alignedMs) >= 6) toast(`Locked to the groove: moved ${Math.abs(r.alignedMs)} ms ${r.alignedMs < 0 ? 'earlier' : 'later'}`, 3000);
+  else if (r.ok && r.trimmed) toast(`Kept one full loop (${engine.bars} bar${engine.bars > 1 ? 's' : ''})`);
   else if (r.ok && !r.overdub && engine.tracks.filter((t) => t.data).length === 1) toast('Looped. Hold another pad to layer, tap a pad to mute it.', 3600);
   else if (!r.ok && r.reason === 'countin') toast('Let go during the count-in, so nothing was recorded');
   else if (!r.ok && r.reason === 'short') toast('Too short for a loop. Hold for the whole phrase.');
@@ -163,9 +176,11 @@ function padStateText(i, countIn) {
     return 'Recording';
   }
   if (ui.clearMode && tr.data) return 'Tap to clear';
+  const sound = (SOUNDS[tr.fx.sound] || SOUNDS.raw).label;
   if (tr.data) {
     if (tr.muted) return 'Muted';
-    return engine.playing ? 'Looping' : 'Loop ready';
+    if (tr.rendering && !tr.play) return 'Processing…';
+    return sound;
   }
   return 'Hold to record';
 }
@@ -211,7 +226,10 @@ function hintText() {
   return '';
 }
 
+function isSynced() { return ['calibrated', 'clap', 'manual'].includes(engine.latencySource); }
+
 function renderHeader() {
+  $('#syncChip').hidden = !engine.ready || isSynced();
   $('#title').textContent = ui.idea ? ui.idea.title : 'New idea';
   $('#meta').textContent = metaText();
   $('#notesDot').hidden = !(ui.idea && ui.idea.notes && ui.idea.notes.trim());
@@ -235,7 +253,91 @@ function renderAll() {
   renderHeader();
   renderBar();
   if ($('#settings').open) renderSettings();
+  if ($('#track').open) renderTrackSheet();
 }
+
+// ---------------------------------------------------------------- track sheet
+const chipsEl = $('#soundChips');
+for (const key of SOUND_ORDER) {
+  const b = document.createElement('button');
+  b.className = 'chip';
+  b.dataset.v = key;
+  b.setAttribute('role', 'radio');
+  b.textContent = SOUNDS[key].label;
+  chipsEl.append(b);
+}
+
+function openTrack(i) {
+  if (!engine.ready) return;
+  ui.trackIndex = i;
+  renderTrackSheet();
+  $('#track').showModal();
+}
+
+function trackInfoText(tr) {
+  const fx = tr.fx;
+  if (!tr.data) return 'Pick a sound now or later. Changing it after recording is instant.';
+  if (tr.rendering) return 'Processing…';
+  const info = tr.info || {};
+  if (info.error) return 'Couldn’t process this one, so you’re hearing it as recorded.';
+  if (info.empty) return fx.sound === 'drums' || fx.sound === 'perc'
+    ? 'Didn’t hear clear hits, so you’re hearing your voice. Try short, punchy sounds: b, k, ts.'
+    : 'Didn’t hear clear notes, so you’re hearing your voice. Try humming steady “mmm” or “doo” notes.';
+  if (info.counts) {
+    const c = info.counts;
+    return `Heard ${c.kick} kick${c.kick === 1 ? '' : 's'}, ${c.snare} snare${c.snare === 1 ? '' : 's'}, ${c.hat + c.open} hat${c.hat + c.open === 1 ? '' : 's'}.`;
+  }
+  if (info.notes != null) return 'Heard your notes and snapped them to pitch.';
+  return '';
+}
+
+function renderTrackSheet() {
+  const i = ui.trackIndex;
+  if (i < 0) return;
+  const tr = engine.tracks[i];
+  const fx = tr.fx;
+  const title = $('#trackTitle');
+  title.textContent = `0${i + 1} ${tr.role}`;
+  title.style.color = tr.color;
+  for (const b of chipsEl.children) b.setAttribute('aria-checked', String(b.dataset.v === fx.sound));
+  $('#soundNote').textContent = (SOUNDS[fx.sound] || SOUNDS.raw).note;
+  $('#soundInfo').textContent = trackInfoText(tr);
+  const inst = INSTRUMENTS.has(fx.sound);
+  $('#blendRow').hidden = !inst;
+  $('#snapRow').hidden = !['bass', 'lead', 'pad'].includes(fx.sound);
+  const setVal = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = String(v); };
+  setVal('#fxBlend', fx.blend);
+  setVal('#fxSpace', fx.space);
+  setVal('#fxEcho', fx.echo);
+  setVal('#fxTone', fx.tone);
+  setVal('#fxVol', tr.volume);
+  $('#fxSnap').checked = fx.snap !== false;
+  $('#nudgeOut').textContent = `${tr.nudge > 0 ? '+' : ''}${tr.nudge} ms`;
+  $('#alignNote').textContent = tr.aligned
+    ? `When you recorded it, this layer was moved ${Math.abs(tr.aligned)} ms ${tr.aligned < 0 ? 'earlier' : 'later'} to match the groove.`
+    : 'Nudge by ear if it feels ahead (−) or behind (+).';
+  $('#trackClear').disabled = !tr.data;
+}
+
+chipsEl.addEventListener('click', (e) => {
+  const b = e.target.closest('.chip');
+  if (!b || ui.trackIndex < 0) return;
+  engine.setTrackFx(ui.trackIndex, { sound: b.dataset.v });
+});
+for (const [id, key] of [['#fxBlend', 'blend'], ['#fxSpace', 'space'], ['#fxEcho', 'echo'], ['#fxTone', 'tone']]) {
+  $(id).addEventListener('input', (e) => engine.setTrackFx(ui.trackIndex, { [key]: Number(e.target.value) }));
+}
+$('#fxSnap').addEventListener('change', (e) => engine.setTrackFx(ui.trackIndex, { snap: e.target.checked }));
+$('#fxVol').addEventListener('input', (e) => engine.setTrackVolume(ui.trackIndex, Number(e.target.value)));
+$('#nudgeEarlier').addEventListener('click', () => engine.setTrackNudge(ui.trackIndex, engine.tracks[ui.trackIndex].nudge - 5));
+$('#nudgeLater').addEventListener('click', () => engine.setTrackNudge(ui.trackIndex, engine.tracks[ui.trackIndex].nudge + 5));
+$('#trackClear').addEventListener('click', () => {
+  const tr = engine.tracks[ui.trackIndex];
+  if (!tr.data) return;
+  engine.clearTrack(ui.trackIndex);
+  $('#track').close();
+  toast(`${tr.role} cleared · Undo brings it back`);
+});
 
 // ---------------------------------------------------------------- rendering (canvas)
 const fieldCanvas = $('#field');
@@ -462,6 +564,7 @@ function drawPad(i, pos) {
 function frame() {
   requestAnimationFrame(frame);
   if (!engine.ready) return;
+  drawCalibration();
   const pos = engine.position();
   if (!(pos.playing || engine.take || ui.dirty || ui.tapBpm)) return;
   ui.dirty = false;
@@ -580,7 +683,8 @@ function renderSettings() {
   $('#clickVol').value = String(engine.clickLevel);
   $('#boost').value = String(engine.inputBoost);
   const ms = Math.round(engine.latency * 1000);
-  const src = { calibrated: 'measured', estimated: 'estimated', manual: 'adjusted', default: 'default' }[engine.latencySource] || '';
+  const src = { calibrated: 'measured', clap: 'measured', estimated: 'not measured yet', manual: 'adjusted', default: 'not measured yet' }[engine.latencySource] || '';
+  $('#autoAlign').checked = engine.autoAlign;
   $('#latOut').textContent = `${ms} ms · ${src}`;
   $('#latRange').value = String(ms);
   $('#installNote').textContent = standalone
@@ -608,17 +712,22 @@ $('#countIn').addEventListener('change', (e) => { engine.countIn = e.target.chec
 $('#clickVol').addEventListener('input', (e) => { engine.setClickLevel(Number(e.target.value)); writePrefs({ clickLevel: engine.clickLevel }); });
 $('#boost').addEventListener('input', (e) => { engine.inputBoost = Number(e.target.value); writePrefs({ inputBoost: engine.inputBoost }); });
 $('#latRange').addEventListener('input', (e) => { engine.setLatency(Number(e.target.value) / 1000, 'manual'); });
-$('#syncAgainBtn').addEventListener('click', () => runSync($('#syncAgainBtn'), $('#syncAgainResult')));
+$('#syncAgainBtn').addEventListener('click', () => runSync($('#syncAgainBtn'), $('#syncAgainResult'), 'clap'));
+$('#speakerAgainBtn').addEventListener('click', () => runSync($('#speakerAgainBtn'), $('#syncAgainResult'), 'speaker'));
+$('#autoAlign').addEventListener('change', (e) => { engine.autoAlign = e.target.checked; writePrefs({ autoAlign: engine.autoAlign }); });
 
-async function runSync(btn, out) {
+async function runSync(btn, out, kind = 'clap') {
   const label = btn.textContent;
   btn.disabled = true;
-  btn.textContent = 'Listening…';
+  btn.textContent = kind === 'clap' ? 'Listen, then clap…' : 'Listening…';
   out.textContent = '';
   out.classList.remove('bad');
+  ui.calEl = out;
   try {
-    const r = await engine.calibrate();
-    out.textContent = `Synced. Your phone’s delay is ${r.ms} ms, and every layer is shifted back by that.`;
+    const r = kind === 'clap' ? await engine.calibrateClap() : await engine.calibrate();
+    out.textContent = kind === 'clap'
+      ? `Synced: ${r.ms} ms delay on this setup. Run it again if you switch headphones.`
+      : `Synced: ${r.ms} ms delay on the speaker. Use the clap check once you plug headphones in.`;
     renderAll();
     return true;
   } catch (err) {
@@ -626,9 +735,24 @@ async function runSync(btn, out) {
     out.classList.add('bad');
     return false;
   } finally {
+    ui.cal = null;
+    ui.calEl = null;
     btn.disabled = false;
     btn.textContent = label;
   }
+}
+
+engine.addEventListener('calibrating', (e) => { ui.cal = e.detail; });
+function drawCalibration() {
+  if (!ui.cal || !ui.calEl || !engine.ready) return;
+  const { t0, gap, lead, claps } = ui.cal;
+  const i = Math.floor((engine.audibleTime() - t0) / gap);
+  let text;
+  if (i < 0) text = 'Get ready…';
+  else if (i < lead) text = `Listen… ${'●'.repeat(i + 1)}${'○'.repeat(lead - i - 1)}`;
+  else if (i < lead + claps) text = `Clap! ${i - lead + 1} / ${claps}`;
+  else text = 'Measuring…';
+  if (ui.calEl.textContent !== text) ui.calEl.textContent = text;
 }
 
 // Ideas library
@@ -861,16 +985,22 @@ $('#startBtn').addEventListener('click', async () => {
   }
   const p = readPrefs();
   if (p.inputBoost) engine.inputBoost = p.inputBoost;
+  if (p.autoAlign === false) engine.autoAlign = false;
   await restoreIdea();
   store.askToPersist();
-  if (engine.latencySource !== 'calibrated' && loopbackMs == null) showStep('sync');
+  if (!isSynced() && loopbackMs == null) showStep('sync');
   else hideOverlay();
   ui.dirty = true;
 });
 $('#syncBtn').addEventListener('click', async () => {
-  const ok = await runSync($('#syncBtn'), $('#syncResult'));
-  if (ok) setTimeout(hideOverlay, 1600);
+  const ok = await runSync($('#syncBtn'), $('#syncResult'), 'clap');
+  if (ok) setTimeout(hideOverlay, 1800);
 });
+$('#speakerSyncBtn').addEventListener('click', async () => {
+  const ok = await runSync($('#speakerSyncBtn'), $('#syncResult'), 'speaker');
+  if (ok) setTimeout(hideOverlay, 1800);
+});
+$('#syncChip').addEventListener('click', () => { $('#syncResult').textContent = ''; showStep('sync'); });
 $('#skipSyncBtn').addEventListener('click', () => {
   hideOverlay();
   toast('You can run the sync check any time in Setup');
